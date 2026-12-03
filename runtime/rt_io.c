@@ -643,6 +643,34 @@ static void hle_NpDrmEdataGetDataSize(RtCtx *c) {
 static void hle_Zero(RtCtx *c) { RET(0); }
 static void hle_One(RtCtx *c) { RET(1); }
 
+/* Release all host-side I/O resources owned by the runtime. Safe after a partial
+ * boot as well as after the scheduler has stopped. */
+void rt_io_shutdown(void) {
+    for (int i = 0; i < MAX_FD; i++)
+        if (g_fd[i].used) fd_free(i);
+
+    if (g_iso) { fclose(g_iso); g_iso = NULL; }
+    if (g_chd) { chd_close(g_chd); g_chd = NULL; }
+    free(g_hunk);
+    g_hunk = NULL;
+    g_hunk_bytes = 0;
+    g_cached_hunk = UINT32_MAX;
+    g_disc_size = 0;
+
+    memset(&g_kirk, 0, sizeof(g_kirk));
+    g_kirk_ready = 0;
+    g_licensee_set = 0;
+    g_cwd[0] = 0;
+    strcpy(g_cwd, "disc0:/");
+    strcpy(g_ms0, "ms0");
+
+    g_opens = 0;
+    g_reads = 0;
+    g_read_bytes = 0;
+    g_pgd_opens = 0;
+    g_pgd_blocks = 0;
+}
+
 void rt_io_report(void) {
     printf("[io] %llu opens, %llu reads, %.1f MB read from disc\n", (unsigned long long)g_opens, (unsigned long long)g_reads,
            (double)g_read_bytes / (1 << 20));
