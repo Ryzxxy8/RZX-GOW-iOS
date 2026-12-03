@@ -22,7 +22,8 @@ extern void (*rt_abort_hook)(int kind, uint32_t addr, uint32_t extra, const char
 extern RtAbort rt_last_abort;
 extern uint64_t rt_call_count;
 
-void rt_mem_init(void);
+int rt_mem_init(void);
+void rt_mem_shutdown(void);
 uint8_t *rt_read_file(const char *path, size_t *size);
 int rt_load_image(const char *path, uint8_t **pristine);
 void rt_abort(int kind, uint32_t addr, uint32_t extra, const char *what);
