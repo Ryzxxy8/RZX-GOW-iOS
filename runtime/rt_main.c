@@ -405,7 +405,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--music-volume") && i + 1 < argc) o.music_vol = atoi(argv[++i]) > 0 ? atoi(argv[i]) : -1;
         else if (!strcmp(argv[i], "--sfx-volume") && i + 1 < argc) o.sfx_vol = atoi(argv[++i]) > 0 ? atoi(argv[i]) : -1;
         else if (!strcmp(argv[i], "--extract") && i + 2 < argc) { extract = argv[++i]; extract_to = argv[++i]; }
-        else if (!strcmp(argv[i], "--vfpu-selftest")) { rt_mem_init(); return rt_vfpu_selftest(); }
+        else if (!strcmp(argv[i], "--vfpu-selftest")) { if (!rt_mem_init()) return 1; return rt_vfpu_selftest(); }
         else if (!strcmp(argv[i], "--movie-test") && i + 2 < argc) {
             const char *pmf = argv[i + 1], *out = argv[i + 2];
             int ch = i + 3 < argc && argv[i + 3][0] != '-' ? atoi(argv[i + 3]) : 0;
@@ -416,7 +416,7 @@ int main(int argc, char **argv) {
         else { fprintf(stderr, "unknown argument %s\n", argv[i]); return 2; }
     }
     if (extract) {
-        rt_mem_init();
+        if (!rt_mem_init()) return 1;
         return o.disc && rt_io_open_disc(o.disc) && rt_io_extract(extract, extract_to) ? 0 : 1;
     }
     if (!image || (!cases && !boot)) {
@@ -446,7 +446,7 @@ int main(int argc, char **argv) {
     o.host.gpu = strcmp(renderer, "soft") != 0;
     o.frames.from_gpu = !strcmp(renderer, "gpu");
     rt_ge_skip_draw = rt_fast_forward > 1;
-    rt_mem_init();
+    if (!rt_mem_init()) return 1;
     o.image = image;
     return cases ? run_difftest(image, cases, results) : run_boot(&o);
 }
