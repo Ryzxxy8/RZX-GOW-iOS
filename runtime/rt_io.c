@@ -49,11 +49,11 @@ int rt_io_open_disc(const char *path) {
     size_t n = strlen(path);
     if (n > 4 && (!strcmp(path + n - 4, ".chd") || !strcmp(path + n - 4, ".CHD"))) {
         chd_error err = chd_open(path, CHD_OPEN_READ, NULL, &g_chd);
-        if (err != CHDERR_NONE) { g_chd = NULL; fprintf(stderr, "rt: cannot open CHD %s (%s)\\n", path, chd_error_string(err)); return 0; }
+        if (err != CHDERR_NONE) { g_chd = NULL; fprintf(stderr, "rt: cannot open CHD %s (%s)\n", path, chd_error_string(err)); return 0; }
         const chd_header *h = chd_get_header(g_chd);
         if (!h || !h->hunkbytes || !h->logicalbytes) {
             chd_close(g_chd); g_chd = NULL;
-            fprintf(stderr, "rt: invalid CHD geometry for %s\\n", path);
+            fprintf(stderr, "rt: invalid CHD geometry for %s\n", path);
             return 0;
         }
         g_hunk_bytes = h->hunkbytes;
@@ -61,28 +61,28 @@ int rt_io_open_disc(const char *path) {
         if (!g_hunk) {
             chd_close(g_chd); g_chd = NULL;
             g_hunk_bytes = 0;
-            fprintf(stderr, "rt: cannot allocate CHD hunk buffer\\n");
+            fprintf(stderr, "rt: cannot allocate CHD hunk buffer\n");
             return 0;
         }
         g_disc_size = h->logicalbytes;
     } else {
         g_iso = fopen(path, "rb");
-        if (!g_iso) { fprintf(stderr, "rt: cannot open disc image %s\\n", path); return 0; }
+        if (!g_iso) { fprintf(stderr, "rt: cannot open disc image %s\n", path); return 0; }
         if (fseek64(g_iso, 0, SEEK_END) != 0) {
             fclose(g_iso); g_iso = NULL;
-            fprintf(stderr, "rt: cannot seek disc image %s\\n", path);
+            fprintf(stderr, "rt: cannot seek disc image %s\n", path);
             return 0;
         }
         int64_t size = (int64_t)ftell64(g_iso);
         if (size <= 0 || fseek64(g_iso, 0, SEEK_SET) != 0) {
             fclose(g_iso); g_iso = NULL;
-            fprintf(stderr, "rt: invalid disc image size for %s\\n", path);
+            fprintf(stderr, "rt: invalid disc image size for %s\n", path);
             return 0;
         }
         g_disc_size = (uint64_t)size;
     }
     g_cached_hunk = UINT32_MAX;
-    rt_log("[io] disc image %s: %.1f MB%s\\n", path, (double)g_disc_size / (1 << 20), g_chd ? " (CHD)" : "");
+    rt_log("[io] disc image %s: %.1f MB%s\n", path, (double)g_disc_size / (1 << 20), g_chd ? " (CHD)" : "");
     return 1;
 }
 
@@ -94,9 +94,9 @@ static int mkdir_tree(const char *path) {
     int n = snprintf(tmp, sizeof(tmp), "%s", path);
     if (n < 0 || (size_t)n >= sizeof(tmp)) return 0;
     size_t len = strlen(tmp);
-    while (len > 1 && (tmp[len - 1] == '/' || tmp[len - 1] == '\\\\')) tmp[--len] = 0;
+    while (len > 1 && (tmp[len - 1] == '/' || tmp[len - 1] == '\\')) tmp[--len] = 0;
     for (char *p = tmp + 1; *p; p++) {
-        if (*p != '/' && *p != '\\\\') continue;
+        if (*p != '/' && *p != '\\') continue;
 #ifdef _WIN32
         if (p == tmp + 2 && tmp[1] == ':') continue;
 #endif
@@ -112,7 +112,7 @@ static int mkdir_tree(const char *path) {
 void rt_io_set_ms0(const char *dir) {
     if (!dir || !dir[0] || strlen(dir) >= sizeof(g_ms0)) return;
     if (!mkdir_tree(dir)) {
-        rt_log("[io] cannot create save-data root: %s\\n", dir);
+        rt_log("[io] cannot create save-data root: %s\n", dir);
         return;
     }
     memcpy(g_ms0, dir, strlen(dir) + 1);
@@ -371,7 +371,7 @@ static int ensure_parent_dirs(const char *path) {
     int n = snprintf(tmp, sizeof(tmp), "%s", path);
     if (n < 0 || (size_t)n >= sizeof(tmp) || strncmp(tmp, g_ms0, root_len)) return 0;
     for (char *p = tmp + root_len; *p; p++) {
-        if (*p != '/' && *p != '\\\\') continue;
+        if (*p != '/' && *p != '\\') continue;
         char saved = *p;
         *p = 0;
         if (mkdir_host(tmp) != 0 && errno != EEXIST) { *p = saved; return 0; }
