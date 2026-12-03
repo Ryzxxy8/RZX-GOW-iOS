@@ -9,6 +9,7 @@
  * passes its key with sceIoIoctl 0x04100001, after which reads and seeks see the decrypted data.
  * The KIRK/amctrl code is PPSSPP's ext/libkirk, downloaded at configure time (CMakeLists.txt). */
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -85,10 +86,36 @@ int rt_io_open_disc(const char *path) {
     return 1;
 }
 
+/* Create a directory tree for the app's writable save-data root. The iOS
+ * caller should pass its Documents/Application Support URL converted to a path. */
+static int mkdir_tree(const char *path) {
+    if (!path || !path[0]) return 0;
+    char tmp[1024];
+    int n = snprintf(tmp, sizeof(tmp), "%s", path);
+    if (n < 0 || (size_t)n >= sizeof(tmp)) return 0;
+    size_t len = strlen(tmp);
+    while (len > 1 && (tmp[len - 1] == '/' || tmp[len - 1] == '\\\\')) tmp[--len] = 0;
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p != '/' && *p != '\\\\') continue;
+#ifdef _WIN32
+        if (p == tmp + 2 && tmp[1] == ':') continue;
+#endif
+        char saved = *p;
+        *p = 0;
+        if (tmp[0] && mkdir_host(tmp) != 0 && errno != EEXIST) { *p = saved; return 0; }
+        *p = saved;
+    }
+    if (mkdir_host(tmp) != 0 && errno != EEXIST) return 0;
+    return 1;
+}
+
 void rt_io_set_ms0(const char *dir) {
-    if (!dir || !dir[0]) return;
-    strncpy(g_ms0, dir, sizeof(g_ms0) - 1);
-    g_ms0[sizeof(g_ms0) - 1] = 0;
+    if (!dir || !dir[0] || strlen(dir) >= sizeof(g_ms0)) return;
+    if (!mkdir_tree(dir)) {
+        rt_log("[io] cannot create save-data root: %s\\n", dir);
+        return;
+    }
+    memcpy(g_ms0, dir, strlen(dir) + 1);
 }
 const char *rt_io_ms0(void) { return g_ms0; }
 
@@ -330,7 +357,33 @@ static void fd_free(int fd) {
     memset(f, 0, sizeof(*f));
 }
 
-static void host_path(const char *rel, char *out, size_t n) { snprintf(out, n, "%s/%s", g_ms0, rel); }
+static int host_path(const char *rel, char *out, size_t n) {
+    if (!rel || !out || !n) return 0;
+    int written = snprintf(out, n, "%s/%s", g_ms0, rel);
+    return written >= 0 && (size_t)written < n;
+}
+
+/* Create intermediate directories below the configured ms0 root. */
+static int ensure_parent_dirs(const char *path) {
+    if (!path || !path[0]) return 0;
+    char tmp[1024];
+    size_t root_len = strlen(g_ms0);
+    int n = snprintf(tmp, sizeof(tmp), "%s", path);
+    if (n < 0 || (size_t)n >= sizeof(tmp) || strncmp(tmp, g_ms0, root_len)) return 0;
+    for (char *p = tmp + root_len; *p; p++) {
+        if (*p != '/' && *p != '\\\\') continue;
+        char saved = *p;
+        *p = 0;
+        if (mkdir_host(tmp) != 0 && errno != EEXIST) { *p = saved; return 0; }
+        *p = saved;
+    }
+    return 1;
+}
+
+static int ensure_directory(const char *path) {
+    if (!ensure_parent_dirs(path)) return 0;
+    return mkdir_host(path) == 0 || errno == EEXIST;
+}
 
 /* Returns fd (>= 3) or a negative PSP error */
 static int32_t io_open(const char *path, uint32_t flags) {
@@ -350,10 +403,12 @@ static int32_t io_open(const char *path, uint32_t flags) {
     }
     if (dev == DEV_MS0) {
         char hp[1024];
-        host_path(rel, hp, sizeof(hp));
+        if (!host_path(rel, hp, sizeof(hp))) { fd_free(fd); return (int32_t)SCE_ERR_FILE_NOT_FOUND; }
         const char *mode = (flags & 0x0200) ? ((flags & 0x0002) ? "w+b" : "wb") : (flags & 0x0002) ? "r+b" : "rb";
         f->host = fopen(hp, mode);
-        if (!f->host && (flags & 0x0200)) f->host = fopen(hp, "w+b");
+        if (!f->host && (flags & 0x0200)) {
+            if (ensure_parent_dirs(hp)) f->host = fopen(hp, "w+b");
+        }
         if (!f->host) { fd_free(fd); return (int32_t)SCE_ERR_FILE_NOT_FOUND; }
         fseek(f->host, 0, SEEK_END);
         f->size = (uint64_t)ftell(f->host);
@@ -577,7 +632,7 @@ static void hle_IoGetstat(RtCtx *c) {
     }
     if (dev == DEV_MS0) {
         char hp[1024];
-        host_path(rel, hp, sizeof(hp));
+        if (!host_path(rel, hp, sizeof(hp))) RET(SCE_ERR_FILE_NOT_FOUND);
         FILE *h = fopen(hp, "rb");
         if (!h) RET(SCE_ERR_FILE_NOT_FOUND);
         fseek(h, 0, SEEK_END);
@@ -636,14 +691,13 @@ static void hle_IoDclose(RtCtx *c) { if (!fd_get(A0)) RET(SCE_ERR_BADF); fd_free
 static void hle_IoMkdir(RtCtx *c) {
     char rel[512], hp[1024];
     if (resolve((const char *)rt_ptr(A0), rel, sizeof(rel)) != DEV_MS0) RET(0x8001000Du);
-    host_path(rel, hp, sizeof(hp));
-    mkdir_host(hp);
-    RET(0);
+    if (!host_path(rel, hp, sizeof(hp))) RET(0x8001000Du);
+    RET(ensure_directory(hp) ? 0 : 0x8001000Du);
 }
 static void hle_IoRemove(RtCtx *c) {
     char rel[512], hp[1024];
     if (resolve((const char *)rt_ptr(A0), rel, sizeof(rel)) != DEV_MS0) RET(0x8001000Du);
-    host_path(rel, hp, sizeof(hp));
+    if (!host_path(rel, hp, sizeof(hp))) RET(SCE_ERR_FILE_NOT_FOUND);
     RET(remove(hp) == 0 ? 0 : SCE_ERR_FILE_NOT_FOUND);
 }
 static void hle_IoIoctl(RtCtx *c) {
