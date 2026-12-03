@@ -39,6 +39,7 @@ int rt_vfpu_selftest(void);
 
 /* File I/O layer */
 int rt_io_open_disc(const char *path);
+void rt_io_shutdown(void);
 void rt_io_set_ms0(const char *dir);
 const char *rt_io_ms0(void);  /* host folder that holds ms0: */
 int rt_io_extract(const char *disc_path, const char *out);
