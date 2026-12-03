@@ -14,6 +14,10 @@ endif()
 # the game is recompiled; it needs no generated sources.
 option(GOW_TOOLS_ONLY "Build only gow_disc, without generated sources" OFF)
 
+# Build switches allow the iOS app to reuse the runtime without creating desktop executables.
+option(GOW_BUILD_DISC_TOOL "Build the desktop gow_disc utility" ON)
+option(GOW_BUILD_DESKTOP_RUNTIME "Build the desktop gow_rt executable" ON)
+
 # Generated sources come from recomp/recomp.py --out build/gen/<GAME>
 set(GAME "UCUS98653" CACHE STRING "Game ID whose generated sources are built")
 set(GEN_DIR "${CMAKE_SOURCE_DIR}/build/gen/${GAME}")
@@ -226,12 +230,14 @@ else()
   target_compile_options(prx_decrypt PRIVATE -O2 -w)
 endif()
 
-add_executable(gow_disc runtime/gow_disc.c)
-set_target_properties(gow_disc PROPERTIES C_STANDARD 11)
-target_include_directories(gow_disc PRIVATE runtime)
-target_link_libraries(gow_disc PRIVATE chdr-static prx_decrypt libkirk)
-if(MSVC)
-  target_compile_definitions(gow_disc PRIVATE _CRT_SECURE_NO_WARNINGS)
+if(GOW_BUILD_DISC_TOOL)
+  add_executable(gow_disc runtime/gow_disc.c)
+  set_target_properties(gow_disc PROPERTIES C_STANDARD 11)
+  target_include_directories(gow_disc PRIVATE runtime)
+  target_link_libraries(gow_disc PRIVATE chdr-static prx_decrypt libkirk)
+  if(MSVC)
+    target_compile_definitions(gow_disc PRIVATE _CRT_SECURE_NO_WARNINGS)
+  endif()
 endif()
 
 if(GOW_TOOLS_ONLY)
@@ -256,7 +262,9 @@ else()
   target_compile_options(xbrz PRIVATE -O2 -w)
 endif()
 
-add_executable(gow_rt
+# The runtime is a reusable static library. Keep the desktop CLI entry point in its own
+# executable so an iOS app can link the core without pulling in main(argc, argv).
+set(GOW_RUNTIME_SOURCES
   runtime/rt_atrac.c
   runtime/rt_audio.c
   runtime/rt_core.c
@@ -271,7 +279,6 @@ add_executable(gow_rt
   runtime/rt_hle.c
   runtime/rt_host.c
   runtime/rt_io.c
-  runtime/rt_main.c
   runtime/rt_mpeg.c
   runtime/rt_prof.c
   runtime/rt_sas.c
@@ -279,38 +286,59 @@ add_executable(gow_rt
   runtime/rt_thread.c
   runtime/rt_vfpu.c
   runtime/rt_selftest.c
-  $<$<PLATFORM_ID:Windows>:runtime/gow_rt.rc>
   ${GEN_SOURCES})
-set_target_properties(gow_rt PROPERTIES OUTPUT_NAME "gow_rt_${GAME}" C_STANDARD 11)
-target_include_directories(gow_rt PRIVATE runtime "${GEN_DIR}")
-target_link_libraries(gow_rt PRIVATE chdr-static at3_standalone openh264_dec libkirk xbrz)
+
+add_library(gow_runtime STATIC ${GOW_RUNTIME_SOURCES})
+set_target_properties(gow_runtime PROPERTIES C_STANDARD 11)
+target_include_directories(gow_runtime PUBLIC runtime PRIVATE "${GEN_DIR}")
+target_link_libraries(gow_runtime PRIVATE chdr-static at3_standalone openh264_dec libkirk xbrz)
 if(GOW_WINDOW)
-  target_link_libraries(gow_rt PRIVATE SDL3::SDL3-static)
-  target_compile_definitions(gow_rt PRIVATE GOW_HAVE_SDL)
+  target_link_libraries(gow_runtime PRIVATE SDL3::SDL3-static)
+  target_compile_definitions(gow_runtime PUBLIC GOW_HAVE_SDL)
 endif()
 
 if(MSVC)
   # /bigobj: generated files are large; /fp:precise keeps IEEE single-precision semantics
-  target_compile_options(gow_rt PRIVATE /W3 /bigobj /fp:precise /wd4102 /wd4100 /MP)
-  target_compile_definitions(gow_rt PRIVATE _CRT_SECURE_NO_WARNINGS)
-  # A PDB for Release too: the sampling profiler (--profile) resolves function names from it
-  target_compile_options(gow_rt PRIVATE $<$<CONFIG:Release>:/Zi>)
-  target_link_options(gow_rt PRIVATE $<$<CONFIG:Release>:/DEBUG /OPT:REF /OPT:ICF>)
-  target_link_libraries(gow_rt PRIVATE dbghelp winmm)
+  target_compile_options(gow_runtime PRIVATE /W3 /bigobj /fp:precise /wd4102 /wd4100 /MP)
+  target_compile_definitions(gow_runtime PRIVATE _CRT_SECURE_NO_WARNINGS)
+  target_link_libraries(gow_runtime PRIVATE dbghelp winmm)
   # the renderer's per-pixel functions are hot; stack cookies cost several percent there
   set_source_files_properties(runtime/rt_gesoft.c PROPERTIES COMPILE_OPTIONS /GS-)
 else()
-  target_compile_options(gow_rt PRIVATE -O2 -fno-strict-aliasing -ffp-contract=off -Wno-unused-label)
-  target_link_libraries(gow_rt PRIVATE m)
+  target_compile_options(gow_runtime PRIVATE -O2 -fno-strict-aliasing -ffp-contract=off -Wno-unused-label)
+  target_link_libraries(gow_runtime PRIVATE m)
 endif()
 
-# MinGW (the launcher's portable llvm-mingw toolchain): link the C/C++ runtimes statically so the game exes run
-# without the toolchain's DLLs, and write a PDB (CodeView) like the MSVC build, for --profile's symbol lookup.
+if(GOW_BUILD_DESKTOP_RUNTIME)
+  add_executable(gow_rt
+    runtime/rt_main.c
+    $<$<PLATFORM_ID:Windows>:runtime/gow_rt.rc>)
+  set_target_properties(gow_rt PROPERTIES OUTPUT_NAME "gow_rt_${GAME}" C_STANDARD 11)
+  target_include_directories(gow_rt PRIVATE runtime "${GEN_DIR}")
+  target_link_libraries(gow_rt PRIVATE gow_runtime)
+  if(GOW_WINDOW)
+    target_compile_definitions(gow_rt PRIVATE GOW_HAVE_SDL)
+  endif()
+  if(MSVC)
+    target_compile_options(gow_rt PRIVATE /W3 /bigobj /fp:precise /wd4102 /wd4100 /MP
+      $<$<CONFIG:Release>:/Zi>)
+    target_compile_definitions(gow_rt PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_link_options(gow_rt PRIVATE $<$<CONFIG:Release>:/DEBUG /OPT:REF /OPT:ICF>)
+  else()
+    target_compile_options(gow_rt PRIVATE -O2 -fno-strict-aliasing -ffp-contract=off -Wno-unused-label)
+  endif()
+endif()
+
+# MinGW: preserve the existing portable desktop executable link behavior.
 if(MINGW)
-  target_link_libraries(gow_rt PRIVATE dbghelp winmm)
-  target_compile_options(gow_rt PRIVATE -gcodeview)
-  target_link_options(gow_rt PRIVATE -static -Wl,--pdb=)
-  target_link_options(gow_disc PRIVATE -static)
+  if(TARGET gow_rt)
+    target_link_libraries(gow_runtime PRIVATE dbghelp winmm)
+    target_compile_options(gow_rt PRIVATE -gcodeview)
+    target_link_options(gow_rt PRIVATE -static -Wl,--pdb=)
+  endif()
+  if(TARGET gow_disc)
+    target_link_options(gow_disc PRIVATE -static)
+  endif()
 endif()
 
 # MSBuild compiles one file at a time per project unless /MP is set, and gow_rt only starts compiling once the
