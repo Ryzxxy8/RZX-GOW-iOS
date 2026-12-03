@@ -226,8 +226,10 @@ static int resolve(const char *in, char *out, size_t outsz) {
     if (!in || !out || !outsz) return DEV_NONE;
     out[0] = 0;
     char full[1024];
-    if (strchr(in, ':')) snprintf(full, sizeof(full), "%s", in);
-    else snprintf(full, sizeof(full), "%s/%s", g_cwd, in);
+    int written;
+    if (strchr(in, ':')) written = snprintf(full, sizeof(full), "%s", in);
+    else written = snprintf(full, sizeof(full), "%s/%s", g_cwd, in);
+    if (written < 0 || (size_t)written >= sizeof(full)) return DEV_NONE;
     char *colon = strchr(full, ':');
     if (!colon) return DEV_NONE;
     *colon = 0;
@@ -239,15 +241,19 @@ static int resolve(const char *in, char *out, size_t outsz) {
     char tmp[1024];
     snprintf(tmp, sizeof(tmp), "%s", rest);
     for (char *p = tmp; *p; p++) if (*p == '\\') *p = '/';
-    for (char *tok = strtok(tmp, "/"); tok && np < 64; tok = strtok(NULL, "/")) {
+    for (char *tok = strtok(tmp, "/"); tok; tok = strtok(NULL, "/")) {
         if (!strcmp(tok, ".")) continue;
         if (!strcmp(tok, "..")) { if (np) np--; continue; }
+        if (np >= 64 || strlen(tok) >= sizeof(parts[0])) return DEV_NONE;
         snprintf(parts[np++], sizeof(parts[0]), "%s", tok);
     }
+    size_t needed = 1;
+    for (int i = 0; i < np; i++) needed += strlen(parts[i]) + (i + 1 < np ? 1 : 0);
+    if (needed > outsz) return DEV_NONE;
     out[0] = 0;
     for (int i = 0; i < np; i++) {
-        strncat(out, parts[i], outsz - strlen(out) - 1);
-        if (i + 1 < np) strncat(out, "/", outsz - strlen(out) - 1);
+        if (i) strcat(out, "/");
+        strcat(out, parts[i]);
     }
     return kind;
 }
