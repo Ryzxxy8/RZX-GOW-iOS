@@ -439,5 +439,8 @@ int main(int argc, char **argv) {
     rt_ge_skip_draw = rt_fast_forward > 1;
     if (!rt_mem_init()) return 1;
     o.image = image;
-    return cases ? run_difftest(image, cases, results) : run_boot(&o);
+    int result = cases ? run_difftest(image, cases, results) : run_boot(&o);
+    rt_io_shutdown();
+    rt_mem_shutdown();
+    return result;
 }
