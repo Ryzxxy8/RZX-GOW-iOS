@@ -16,14 +16,41 @@ void (*rt_abort_hook)(int kind, uint32_t addr, uint32_t extra, const char *what)
 RtAbort rt_last_abort;
 uint64_t rt_call_count;
 
-void rt_mem_init(void) {
+int rt_mem_init(void) {
+    if (rt_mem) return 1;
+
 #ifdef _WIN32
     rt_mem = (uint8_t *)VirtualAlloc(NULL, RT_ARENA_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
 #else
-    rt_mem = (uint8_t *)mmap(NULL, RT_ARENA_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (rt_mem == MAP_FAILED) rt_mem = NULL;
+#if defined(MAP_ANONYMOUS)
+    int map_flags = MAP_PRIVATE | MAP_ANONYMOUS;
+#elif defined(MAP_ANON)
+    int map_flags = MAP_PRIVATE | MAP_ANON;
+#else
+#error "This platform does not provide anonymous mmap"
 #endif
-    if (!rt_mem) { fprintf(stderr, "rt: cannot reserve %u bytes of guest memory\n", RT_ARENA_SIZE); exit(1); }
+#ifdef MAP_NORESERVE
+    map_flags |= MAP_NORESERVE;
+#endif
+    void *mapping = mmap(NULL, RT_ARENA_SIZE, PROT_READ | PROT_WRITE, map_flags, -1, 0);
+    rt_mem = mapping == MAP_FAILED ? NULL : (uint8_t *)mapping;
+#endif
+
+    if (!rt_mem) {
+        fprintf(stderr, "rt: cannot reserve %u bytes of guest memory\\n", RT_ARENA_SIZE);
+        return 0;
+    }
+    return 1;
+}
+
+void rt_mem_shutdown(void) {
+    if (!rt_mem) return;
+#ifdef _WIN32
+    VirtualFree(rt_mem, 0, MEM_RELEASE);
+#else
+    munmap(rt_mem, RT_ARENA_SIZE);
+#endif
+    rt_mem = NULL;
 }
 
 uint8_t *rt_read_file(const char *path, size_t *size) {
