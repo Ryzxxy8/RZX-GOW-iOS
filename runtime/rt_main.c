@@ -17,6 +17,7 @@
 #endif
 
 #include "rt_audio.h"
+#include "rt_boot.h"
 #include "rt_debug.h"
 #include "rt_frames.h"
 #include "rt_ge.h"
@@ -170,16 +171,6 @@ static int run_difftest(const char *image, const char *cases_path, const char *r
     return 0;
 }
 
-typedef struct {
-    const char *image, *disc, *ms0;
-    uint32_t max_hle, cpu_ms, wall_ms;
-    FrameOptions frames;
-    HostOptions host;
-    int profile, cpu_set, wall_set;
-    const char *wav;
-    int mute, music_vol, sfx_vol;
-} BootOptions;
-
 static void boot_report(void) {
     printf("[boot] %llu calls through rt_call (indirect or cross-build)\n", (unsigned long long)rt_call_count);
     rt_hle_report();
@@ -306,7 +297,7 @@ static void module_start_params(uint32_t *prio, uint32_t *stack, uint32_t *attr)
 /* Runs the game under the thread scheduler: module_start starts in a kernel-style
  * thread (as the PSP module manager does) and the scheduler runs until every thread
  * is blocked on something the runtime cannot provide yet, or a limit is reached. */
-static int run_boot(const BootOptions *o) {
+static int run_boot(const RtBootConfig *o) {
     if (!rt_load_image(o->image, NULL)) return 1;
     rt_hle_init(RT_HLE_BOOT, RT_IMAGE_BASE + RT_IMAGE_SIZE, o->max_hle);
     if (o->ms0) rt_io_set_ms0(o->ms0);
@@ -356,7 +347,7 @@ static int run_boot(const BootOptions *o) {
 int main(int argc, char **argv) {
     const char *image = NULL, *cases = NULL, *results = NULL, *renderer = "soft", *extract = NULL, *extract_to = NULL;
     int boot = 0;
-    BootOptions o = { NULL, NULL, NULL, 0, 30000, 60000, { 0 }, { 0, 2, 0, 0, NULL, NULL, "." }, 0, 0, 0, NULL, 0 };
+    RtBootConfig o = { NULL, NULL, NULL, 0, 30000, 60000, { 0 }, { 0, 2, 0, 0, NULL, NULL, "." }, 0, 0, 0, NULL, 0 };
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--image") && i + 1 < argc) image = argv[++i];
         else if (!strcmp(argv[i], "--difftest") && i + 2 < argc) { cases = argv[++i]; results = argv[++i]; }
