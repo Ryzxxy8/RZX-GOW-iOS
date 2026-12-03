@@ -211,6 +211,7 @@ else()
   target_compile_options(libkirk PRIVATE -O2 -w)
 endif()
 
+if(GOW_BUILD_DISC_TOOL)
 # EBOOT decryption (gow_disc --decrypt-eboot): PPSSPP's Core/ELF/PrxDecrypter.cpp (GPL-2.0+, Copyright (c)
 # 2012- PPSSPP Project), downloaded from tag v1.20.4 and checked by SHA-256 like libkirk, because it holds
 # the PSP's module keys; runtime/prxshim stands in for the PPSSPP headers it includes.
@@ -228,6 +229,8 @@ if(MSVC)
   target_compile_options(prx_decrypt PRIVATE /W0)
 else()
   target_compile_options(prx_decrypt PRIVATE -O2 -w)
+endif()
+
 endif()
 
 if(GOW_BUILD_DISC_TOOL)
