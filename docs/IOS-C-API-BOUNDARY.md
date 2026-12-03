@@ -10,7 +10,7 @@ The current runtime is a command-line prototype, not a reusable application core
 
 - `runtime/rt_main.c` owns the boot sequence in a file-local `run_boot(const BootOptions *)`; its configuration type is private and startup is driven by `main(argc, argv)`.
 - The boot path assumes a desktop host: `rt_host_init()`, optional SDL window/GPU setup, frame pacing, audio init/shutdown, and a desktop watchdog thread.
-- `runtime/rt_core.c:rt_mem_init()` reserves a 512 MiB arena with POSIX `mmap` and `MAP_NORESERVE` on non-Windows platforms. It calls `exit(1)` on failure, which is unsuitable for an app-facing API.
+- `runtime/rt_core.c:rt_mem_init()` reserves a 512 MiB guest-memory arena. It now returns a success/failure result instead of terminating the process on allocation failure, has a matching `rt_mem_shutdown()`, and only enables `MAP_NORESERVE` when the platform defines it. This is a portability foundation, not proof that the 512 MiB allocation is acceptable under iOS memory pressure.
 - `runtime/rt_fiber.c` uses `ucontext.h`, `getcontext`, `makecontext`, and `swapcontext` on non-Windows. Availability/behavior on iOS ARM64 must be proven or replaced.
 - `runtime/rt_gpu.c` is explicitly SDL3 GPU with Vulkan / Direct3D 12 assumptions and selects SPIR-V or DXIL shaders. It has no Metal backend.
 - `runtime/rt_host.c` creates an SDL desktop window and polls desktop/gamepad input. It is not yet a UIKit/SwiftUI view or touch-input adapter.
@@ -51,8 +51,8 @@ This is a proposed ABI, not a declaration to ship yet. The implementation must d
 ## Implementation order
 
 1. Extract boot configuration and lifecycle from `main()` into a reusable runtime session without changing desktop CLI behavior.
-2. Replace process termination in core initialization with returned errors and deterministic cleanup.
-3. Add an iOS memory allocator strategy and verify the 512 MiB guest arena against iOS memory pressure.
+2. Add an iOS memory allocator strategy and verify the 512 MiB guest arena against iOS memory pressure.
+3. Replace remaining process termination paths (including fatal guest abort handling) with session-scoped error propagation and deterministic cleanup.
 4. Replace/validate fiber switching for arm64 iOS; do not assume `ucontext` is available.
 5. Add an iOS host adapter: Metal renderer, UIKit/SwiftUI presentation, touch-to-PSP input mapping, sandboxed storage, and AVAudioSession lifecycle.
 6. Add the Objective-C/Objective-C++ bridge and Swift wrapper only after steps 1–5 have compilable implementations.
@@ -62,7 +62,7 @@ This is a proposed ABI, not a declaration to ship yet. The implementation must d
 
 - Desktop `gow_rt` and `gow_disc` remain buildable with default options.
 - The runtime can be created, loaded, started, paused, resumed, stopped, and destroyed without calling `exit()`.
-- Every failure path releases partially initialized resources.
+- Memory allocation failure is returned to the caller rather than terminating the process; full session failure cleanup remains to be implemented.
 - No SDL desktop window or Vulkan/D3D12 device is required by the iOS target.
 - Swift sees only opaque handles, fixed-width scalar values, and owned strings/buffers.
 - No game disc image, decrypted executable, or copyrighted game asset is committed to the repository.
