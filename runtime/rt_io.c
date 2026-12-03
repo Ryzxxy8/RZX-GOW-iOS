@@ -44,25 +44,52 @@ static uint64_t g_disc_size;
 static char g_ms0[512] = "ms0";
 
 int rt_io_open_disc(const char *path) {
+    if (!path || !path[0] || g_iso || g_chd) return 0;
     size_t n = strlen(path);
     if (n > 4 && (!strcmp(path + n - 4, ".chd") || !strcmp(path + n - 4, ".CHD"))) {
         chd_error err = chd_open(path, CHD_OPEN_READ, NULL, &g_chd);
-        if (err != CHDERR_NONE) { fprintf(stderr, "rt: cannot open CHD %s (%s)\n", path, chd_error_string(err)); return 0; }
+        if (err != CHDERR_NONE) { g_chd = NULL; fprintf(stderr, "rt: cannot open CHD %s (%s)\\n", path, chd_error_string(err)); return 0; }
         const chd_header *h = chd_get_header(g_chd);
+        if (!h || !h->hunkbytes || !h->logicalbytes) {
+            chd_close(g_chd); g_chd = NULL;
+            fprintf(stderr, "rt: invalid CHD geometry for %s\\n", path);
+            return 0;
+        }
         g_hunk_bytes = h->hunkbytes;
         g_hunk = (uint8_t *)malloc(g_hunk_bytes);
+        if (!g_hunk) {
+            chd_close(g_chd); g_chd = NULL;
+            g_hunk_bytes = 0;
+            fprintf(stderr, "rt: cannot allocate CHD hunk buffer\\n");
+            return 0;
+        }
         g_disc_size = h->logicalbytes;
     } else {
         g_iso = fopen(path, "rb");
-        if (!g_iso) { fprintf(stderr, "rt: cannot open disc image %s\n", path); return 0; }
-        fseek64(g_iso, 0, SEEK_END);
-        g_disc_size = (uint64_t)ftell64(g_iso);
+        if (!g_iso) { fprintf(stderr, "rt: cannot open disc image %s\\n", path); return 0; }
+        if (fseek64(g_iso, 0, SEEK_END) != 0) {
+            fclose(g_iso); g_iso = NULL;
+            fprintf(stderr, "rt: cannot seek disc image %s\\n", path);
+            return 0;
+        }
+        int64_t size = (int64_t)ftell64(g_iso);
+        if (size <= 0 || fseek64(g_iso, 0, SEEK_SET) != 0) {
+            fclose(g_iso); g_iso = NULL;
+            fprintf(stderr, "rt: invalid disc image size for %s\\n", path);
+            return 0;
+        }
+        g_disc_size = (uint64_t)size;
     }
-    rt_log("[io] disc image %s: %.1f MB%s\n", path, (double)g_disc_size / (1 << 20), g_chd ? " (CHD)" : "");
+    g_cached_hunk = UINT32_MAX;
+    rt_log("[io] disc image %s: %.1f MB%s\\n", path, (double)g_disc_size / (1 << 20), g_chd ? " (CHD)" : "");
     return 1;
 }
 
-void rt_io_set_ms0(const char *dir) { strncpy(g_ms0, dir, sizeof(g_ms0) - 1); }
+void rt_io_set_ms0(const char *dir) {
+    if (!dir || !dir[0]) return;
+    strncpy(g_ms0, dir, sizeof(g_ms0) - 1);
+    g_ms0[sizeof(g_ms0) - 1] = 0;
+}
 const char *rt_io_ms0(void) { return g_ms0; }
 
 static uint64_t host_ms(void) {
@@ -90,13 +117,13 @@ static uint32_t disc_read(uint64_t off, uint8_t *dst, uint32_t len) {
 }
 
 static uint32_t disc_read_raw(uint64_t off, uint8_t *dst, uint32_t len) {
-    if (off >= g_disc_size) return 0;
-    if (off + len > g_disc_size) len = (uint32_t)(g_disc_size - off);
+    if (!dst || !len || off >= g_disc_size) return 0;
+    if ((uint64_t)len > g_disc_size - off) len = (uint32_t)(g_disc_size - off);
     if (g_iso) {
-        fseek64(g_iso, (int64_t)off, SEEK_SET);
+        if (off > INT64_MAX || fseek64(g_iso, (int64_t)off, SEEK_SET) != 0) return 0;
         return (uint32_t)fread(dst, 1, len, g_iso);
     }
-    if (!g_chd) return 0;
+    if (!g_chd || !g_hunk || !g_hunk_bytes) return 0;
     uint32_t done = 0;
     while (done < len) {
         uint32_t hunk = (uint32_t)((off + done) / g_hunk_bytes), in = (uint32_t)((off + done) % g_hunk_bytes);
@@ -127,14 +154,23 @@ static int iso_root(IsoEntry *root) {
 
 /* Calls fn for every entry of a directory; stops early when fn returns nonzero. */
 static int iso_list(const IsoEntry *dir, int (*fn)(const IsoEntry *, void *), void *arg) {
-    uint8_t *buf = (uint8_t *)malloc(dir->size ? dir->size : SECTOR);
+    if (!dir || !fn || !dir->is_dir || !dir->size || dir->size > 16u * 1024u * 1024u) return 0;
+    uint8_t *buf = (uint8_t *)malloc(dir->size);
+    if (!buf) return 0;
     uint32_t n = disc_read((uint64_t)dir->lba * SECTOR, buf, dir->size);
     int stop = 0;
     for (uint32_t pos = 0; pos < n && !stop;) {
         uint8_t len = buf[pos];
-        if (len == 0) { pos = (pos / SECTOR + 1) * SECTOR; continue; }
+        if (len == 0) {
+            uint32_t next = (pos / SECTOR + 1) * SECTOR;
+            if (next <= pos) break;
+            pos = next;
+            continue;
+        }
+        if (len < 34 || len > n - pos) break;
         const uint8_t *r = buf + pos;
         uint8_t nlen = r[32];
+        if ((uint32_t)33 + nlen > len || nlen >= sizeof(((IsoEntry *)0)->name)) { pos += len; continue; }
         if (!(nlen == 1 && (r[33] == 0 || r[33] == 1))) {
             IsoEntry e;
             memcpy(&e.lba, r + 2, 4);
@@ -187,10 +223,13 @@ enum { DEV_NONE, DEV_DISC, DEV_MS0 };
 
 /* Splits "dev:/a/b" (or a cwd-relative path) into a device and a normalized path below it. */
 static int resolve(const char *in, char *out, size_t outsz) {
+    if (!in || !out || !outsz) return DEV_NONE;
+    out[0] = 0;
     char full[1024];
     if (strchr(in, ':')) snprintf(full, sizeof(full), "%s", in);
     else snprintf(full, sizeof(full), "%s/%s", g_cwd, in);
     char *colon = strchr(full, ':');
+    if (!colon) return DEV_NONE;
     *colon = 0;
     const char *dev = full, *rest = colon + 1;
     int kind = !strncmp(dev, "disc", 4) || !strncmp(dev, "umd", 3) ? DEV_DISC : !strncmp(dev, "ms", 2) || !strncmp(dev, "ef", 2) ? DEV_MS0 : DEV_NONE;
@@ -369,10 +408,12 @@ static int32_t pgd_ioctl(Fd *f, int fd, uint32_t cmd, uint32_t in, uint32_t inle
     uint8_t hdr[0x90], key[16];
     memset(hdr, 0, sizeof(hdr));
     int have_key = in && inlen == 16;
+    memset(key, 0, sizeof(key));
     if (have_key) memcpy(key, rt_ptr(in), 16);
     fd_read_raw(f, f->pgd_offset, hdr, sizeof(hdr));
     if (f->pgd) { pgd_close(f->pgd); f->pgd = NULL; }
     f->pgd = pgd_open(kirk(), hdr, 2, have_key ? key : NULL);
+    memset(key, 0, sizeof(key));
     if (!f->pgd) {
         f->pgd_offset = 0;
         f->pos = 0;
